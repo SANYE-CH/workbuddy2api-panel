@@ -233,6 +233,7 @@
 | `WB2A_STATE_FILE` | `state_file` |
 | `WB2A_DNS` | `dns_servers`（逗号分隔，如 `223.5.5.5,119.29.29.29`） |
 | `WB2A_DEBUG` | `debug`（布尔，`1` 开 / `0` 关） |
+| `WB2A_UPSTREAM_GZIP` | 只能用环境变量设置：出站 chat 请求体 gzip（`Content-Encoding: gzip`，body ≥ 64KB 才压）。官方内置 CLI 的 `RequestBodyGzip` 自 5.9.3 起默认开启、上游接受 gzip 请求体；网关默认关，灰度验证用 |
 | `WB2A_SOFT_RATE` / `WB2A_SOFT_RATE_MAX` | `cooldown.soft_rate` / `cooldown.soft_rate_max` |
 | `WB2A_TIMEOUT_SECONDS` | `upstream.timeout_seconds` |
 | `WB2A_HEADER_TIMEOUT_SECONDS` | `upstream.header_timeout_seconds` |
