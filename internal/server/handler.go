@@ -865,15 +865,17 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 	// 不是合法 JSON 就地 400：转给上游只会换来 11101，白白占一次上游调用。字段类型不对
 	// （比如 stream 写成字符串）仍照转，由上游判定。
-	if !json.Valid(body) {
-		writeOpenAIError(w, http.StatusBadRequest, "invalid_request", "request body is not valid JSON")
-		return
-	}
 	var peek struct {
 		Stream bool   `json:"stream"`
 		Model  string `json:"model"`
 	}
-	_ = json.Unmarshal(body, &peek)
+	// 一次解码同时完成「合法 JSON」校验与 stream/model 预读：长上下文 body 几 MB，原先
+	// json.Valid + json.Unmarshal 扫两遍。解码报错时才回退 json.Valid 区分「不是 JSON」
+	// （回 400）与「JSON 合法但形状不是对象」（照旧忽略错误，peek 留零值）。
+	if err := json.Unmarshal(body, &peek); err != nil && !json.Valid(body) {
+		writeOpenAIError(w, http.StatusBadRequest, "invalid_request", "request body is not valid JSON")
+		return
+	}
 
 	if preRouted := routedCandidatesFrom(r.Context()); len(preRouted) > 1 {
 		h.dispatchCandidates(w, r, body, peek.Stream, preRouted)
@@ -1034,7 +1036,7 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 	// 会话粘性：从请求体提取会话键并解析绑定号（找不到/无效则 stickyUID 为空，走普通轮换）。
 	// ExtractKey 与粘性开关解耦（issue #35 侧）：关闭粘性时会话头族的聚合主键仍按
 	// 会话级（RequestIDForKey(sessKey)），不悄悄退化成轮级——提取本身与粘性无关。
-	sessKey := session.ExtractKey(body)
+	sessKey, convID := session.ExtractKeyAndConversationID(body)
 	// 认对话用的摘要在提示词改写之前取：降级开关切换会换系统提示词，不能让出站会话 id 跟着变。
 	conv := session.ParseConversation(body)
 	if pinned != "" {
@@ -1207,7 +1209,6 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 	//   - 换到不同账号时绝不复用上一账号的 X-Conversation-ID、X-Conversation-Request-ID、
 	//     X-Conversation-Message-ID、X-Request-ID、X-Trace-ID、traceparent、baggage 或
 	//     harnessMetadata.previous.conversationMessageId，避免向上游暴露跨账号多号池轮换特征。
-	convID := session.ResolveConversationID(body)
 	inboundTurnID := strings.TrimSpace(r.Header.Get("X-Conversation-Request-ID"))
 	inboundTraceID := strings.TrimSpace(r.Header.Get("X-Trace-ID"))
 	var priorConvUIDs []string
@@ -1269,8 +1270,7 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 		harnessStep := h.harness.Peek(ms.harnessKey)
 		ms.meta.HarnessStep = &harnessStep
 		metaByUID[uid] = ms
-		return ms
-	}
+		return ms	}
 	// noteCache 把这一跳的前缀缓存观测交给未命中告警，按对话对照上一轮（见 cacheMissSignal）。
 	noteCache := func(acct *auth.Auth, outConvID string) {
 		if !st.hasCache {
@@ -1508,6 +1508,7 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 				st.errMsg = cerr.Error()
 				st.outcome = reqlog.OutcomeInterrupted
 				return
+			}
 			// 客户端在等上游响应头期间取消/断开（r.Context() 已取消，传输层随之返回 context canceled
 			// 等错误）：不是号的线路问题，也不是上游的错——不喂连败、不解绑粘性、不触发退避，只放掉
 			// 本次在途槽位，按 interrupted 记（末端出口在 r.Context().Err() != nil 时把 outcome 改成
