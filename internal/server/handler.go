@@ -854,15 +854,17 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 	// 不是合法 JSON 就地 400：转给上游只会换来 11101，白白占一次上游调用。字段类型不对
 	// （比如 stream 写成字符串）仍照转，由上游判定。
-	if !json.Valid(body) {
-		writeOpenAIError(w, http.StatusBadRequest, "invalid_request", "request body is not valid JSON")
-		return
-	}
 	var peek struct {
 		Stream bool   `json:"stream"`
 		Model  string `json:"model"`
 	}
-	_ = json.Unmarshal(body, &peek)
+	// 一次解码同时完成「合法 JSON」校验与 stream/model 预读：长上下文 body 几 MB，原先
+	// json.Valid + json.Unmarshal 扫两遍。解码报错时才回退 json.Valid 区分「不是 JSON」
+	// （回 400）与「JSON 合法但形状不是对象」（照旧忽略错误，peek 留零值）。
+	if err := json.Unmarshal(body, &peek); err != nil && !json.Valid(body) {
+		writeOpenAIError(w, http.StatusBadRequest, "invalid_request", "request body is not valid JSON")
+		return
+	}
 
 	if preRouted := routedCandidatesFrom(r.Context()); len(preRouted) > 1 {
 		h.dispatchCandidates(w, r, body, peek.Stream, preRouted)
@@ -1023,7 +1025,7 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 	// 会话粘性：从请求体提取会话键并解析绑定号（找不到/无效则 stickyUID 为空，走普通轮换）。
 	// ExtractKey 与粘性开关解耦（issue #35 侧）：关闭粘性时会话头族的聚合主键仍按
 	// 会话级（RequestIDForKey(sessKey)），不悄悄退化成轮级——提取本身与粘性无关。
-	sessKey := session.ExtractKey(body)
+	sessKey, convID := session.ExtractKeyAndConversationID(body)
 	// 认对话用的摘要在提示词改写之前取：降级开关切换会换系统提示词，不能让出站会话 id 跟着变。
 	conv := session.ParseConversation(body)
 	if pinned != "" {
@@ -1202,7 +1204,6 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 	//     找回（session/turns.go）；建不出轮级键时退化成会话级或本请求级随机——
 	//     轮转内捕获一次即共享；
 	//   - messageID 在 ChatHeaders 内每条消息生成（消息级独立，无需外部可见）。
-	convID := session.ResolveConversationID(body)
 	chatMeta := upstream.ChatMeta{ConversationID: convID}
 	// rememberTurn 开轮请求成功转出回复后，记下回复里的工具调用 id，轮内后续请求凭它找回本轮 ID。
 	rememberTurn := false
