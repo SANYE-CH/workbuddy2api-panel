@@ -29,6 +29,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/yreidev/workbuddy2api-panel/internal/auth"
+	"github.com/yreidev/workbuddy2api-panel/internal/debuglog"
 	"github.com/yreidev/workbuddy2api-panel/internal/logfmt"
 	"github.com/yreidev/workbuddy2api-panel/internal/session"
 )
@@ -1865,9 +1866,12 @@ func (c *Client) chatStreamOnce(ctx context.Context, a *auth.Auth, origin string
 		cp.Transport = rt
 		hc = &cp
 	}
+	start := time.Now()
 	resp, err := doDecoded(hc, req)
 	if err != nil {
 		cancel()
+		debuglog.Printf("[upstream] chat_stream acct=%s: transport error after %s: %v",
+			logfmt.Label(a.UID, a.Nickname), time.Since(start).Round(time.Millisecond), err)
 		log.Printf("ERR: [upstream] chat_stream acct=%s: transport error: %v", logfmt.Label(a.UID, a.Nickname), err)
 		// 传输层失败 → 清空所用 Transport 的空闲连接（连接层加固）：失败连接可能仍
 		// 留在空闲池里，下一个请求会继续捡到它——仅靠 IdleConnTimeout 等过期
@@ -1875,6 +1879,8 @@ func (c *Client) chatStreamOnce(ctx context.Context, a *auth.Auth, origin string
 		roundTripCloseIdle(hc.Transport)
 		return chatOnceResult{err: err}
 	}
+	debuglog.Printf("[upstream] chat_stream acct=%s: response headers in %s status=%d (idle_timeout=%s)",
+		logfmt.Label(a.UID, a.Nickname), time.Since(start).Round(time.Millisecond), resp.StatusCode, c.IdleTimeout)
 	if resp.StatusCode >= 400 {
 		raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		resp.Body.Close()
