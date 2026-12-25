@@ -5,11 +5,14 @@
 package upstream
 
 import (
+	"encoding/json"
+	"reflect"
 	"testing"
 )
 
 // TestPrepareChatBodyMatchesTwoStep 单趟合并管线与旧的两步（PrepareBodyOptWithEffortsAndDefault 后再
-// InjectOfficialBodyFieldsWithOpts）输出逐字节一致：结构归一化、thinking、sanitize、官方字段补齐都在。
+// InjectOfficialBodyFieldsWithOpts）语义一致（同一份 JSON，解码后逐字段一致；编码不再转义
+// HTML，字节可能不同）：结构归一化、thinking、sanitize、官方字段补齐都在。
 func TestPrepareChatBodyMatchesTwoStep(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -30,8 +33,16 @@ func TestPrepareChatBodyMatchesTwoStep(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			two := InjectOfficialBodyFieldsWithOpts(PrepareBodyOptWithEffortsAndDefault([]byte(c.body), c.sanitize, efforts, defs), opts)
 			one := prepareChatBody([]byte(c.body), c.sanitize, efforts, defs, opts)
-			if string(one) != string(two) {
-				t.Fatalf("单趟输出与两步不一致:\n one=%s\n two=%s", one, two)
+			var a, b any
+			if json.Unmarshal(one, &a) != nil || json.Unmarshal(two, &b) != nil {
+				// 非 JSON（空体 / 坏 JSON）：应原样返回。
+				if string(one) != string(two) {
+					t.Fatalf("非 JSON 输入输出不一致:\n one=%s\n two=%s", one, two)
+				}
+				return
+			}
+			if !reflect.DeepEqual(a, b) {
+				t.Fatalf("单趟输出与两步语义不一致:\n one=%s\n two=%s", one, two)
 			}
 		})
 	}
