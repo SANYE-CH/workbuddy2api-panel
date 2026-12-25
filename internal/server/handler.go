@@ -1451,6 +1451,19 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 		if uerr == nil && terr != nil {
 			debuglog.Printf("[chat] rid=%s transport error acct=%s elapsed=%s err=%v client_ctx_err=%v",
 				rid, logfmt.Label(acct.UID, acct.Nickname), time.Since(attemptStarted).Round(time.Millisecond), terr, r.Context().Err())
+			// 客户端在等上游响应头期间取消/断开（r.Context() 已取消，传输层随之返回 context canceled
+			// 等错误）：不是号的线路问题，也不是上游的错——不喂连败、不解绑粘性、不触发退避，只放掉
+			// 本次在途槽位，按 interrupted 记（末端出口在 r.Context().Err() != nil 时把 outcome 改成
+			// interrupted）。此前这一支落进下面的「网络抖动」分支：NoteFailures 给无辜的号连败、
+			// fail 解绑粘性，再记成 http_error 503 no_healthy_account。
+			if r.Context().Err() != nil {
+				recordAttempt(acct.UID, pool.TokenUsageDelta{}, 0, false, attemptStarted, 0)
+				releaseHeld()
+				st.status = http.StatusServiceUnavailable
+				lastErr = terr
+				st.errMsg = terr.Error()
+				break
+			}
 			// 号的线路出了问题（号的代理连不上，或号此刻被代理池拦着，见 upstream/route.go）：不是这个号的
 			// 问题，也不是上游的问题——不罚号、不喂连败，换个号再试。连不上的代理已经标成不通，绑在上面的号
 			// 不会再被选中。放在超时判定之前：连代理超时也是 net.Error 超时，不能当成上游慢而止损。
@@ -2019,6 +2032,11 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 	writeOpenAIErrorHint(w, status, code, msg, hint)
 	st.status = status
 	st.outcome = reqlog.OutcomeHTTPError
+	// 请求 ctx 已取消（客户端中途断开：等上游响应头 / 轮转退避或排队等位期间）：前面各分支可能已经
+	// 记了账号处置或进入末端兜底，但这次请求最终是「客户端走了」——归 interrupted，别统计成网关 http 错误。
+	if r.Context().Err() != nil {
+		st.outcome = reqlog.OutcomeInterrupted
+	}
 }
 
 // slotPoll 等空位时多久重看一次：冷却到期、恢复选号、调大在途上限都不会叫醒在等的请求，靠它兜底。
